@@ -1,0 +1,236 @@
+// This is your Prisma schema file
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ═══════════════════════════════════════════════════════════════
+// MULTIEMPRESA
+// ═══════════════════════════════════════════════════════════════
+
+model Company {
+  id            String   @id @default(cuid())
+  name          String
+  slug          String   @unique
+  logo          String?
+  primaryColor  String   @default("#4F46E5")
+  
+  // Bot Flow JSON
+  botFlow       Json     @default("{\"nodes\":[],\"startNodeId\":null}")
+  
+  // Plan
+  plan          String   @default("free")
+  status        String   @default("trial")
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  
+  // Relaciones
+  users         User[]
+  contacts      Contact[]
+  prospects     Prospect[]
+  stages        Stage[]
+  automations   Automation[]
+  
+  @@index([slug])
+  @@index([status])
+}
+
+// ═══════════════════════════════════════════════════════════════
+// USUARIOS Y ROLES
+// ═══════════════════════════════════════════════════════════════
+
+model User {
+  id         String   @id @default(cuid())
+  email      String   @unique
+  name       String
+  password   String   // Hashed con bcrypt
+  
+  role       String   // super_admin, admin, supervisor, vendor
+  
+  companyId  String?
+  company    Company? @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  
+  isActive   Boolean  @default(true)
+  
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  
+  // Relaciones
+  assignedProspects Prospect[] @relation("AssignedTo")
+  messages          Message[]
+  
+  @@index([companyId])
+  @@index([role])
+  @@index([email])
+}
+
+// ═══════════════════════════════════════════════════════════════
+// CONTACTOS (Post-captura inicial de nombre + teléfono)
+// ═══════════════════════════════════════════════════════════════
+
+model Contact {
+  id               String   @id @default(cuid())
+  name             String
+  phone            String
+  email            String?
+  
+  companyId        String
+  company          Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  
+  sessionToken     String   @unique
+  
+  // Push notification subscription
+  pushSubscription String?  @db.Text // JSON con endpoint y keys
+  
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  
+  // Relación uno-a-uno
+  prospect         Prospect?
+  
+  @@index([companyId])
+  @@index([sessionToken])
+  @@index([phone])
+}
+
+// ═══════════════════════════════════════════════════════════════
+// PROSPECTOS (CRM - Kanban)
+// ═══════════════════════════════════════════════════════════════
+
+model Prospect {
+  id             String   @id @default(cuid())
+  
+  contactId      String   @unique
+  contact        Contact  @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  
+  companyId      String
+  company        Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  
+  stageId        String
+  stage          Stage    @relation(fields: [stageId], references: [id])
+  
+  assignedToId   String?
+  assignedTo     User?    @relation("AssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
+  
+  // Metadata del prospecto
+  interest       String?  // "RAV4 2024", "Corolla", etc
+  metadata       Json?    // Custom fields
+  
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  lastActivityAt DateTime @default(now())
+  
+  // Relaciones
+  messages       Message[]
+  files          ProspectFile[]
+  
+  @@index([companyId])
+  @@index([stageId])
+  @@index([assignedToId])
+  @@index([lastActivityAt])
+}
+
+// ═══════════════════════════════════════════════════════════════
+// ETAPAS (Kanban - Personalizables por empresa)
+// ═══════════════════════════════════════════════════════════════
+
+model Stage {
+  id        String   @id @default(cuid())
+  name      String
+  color     String   // Hex color
+  order     Int
+  
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  
+  createdAt DateTime @default(now())
+  
+  // Relaciones
+  prospects Prospect[]
+  
+  @@index([companyId])
+  @@index([order])
+}
+
+// ═══════════════════════════════════════════════════════════════
+// MENSAJES (Conversación Vendedor ↔ Prospecto)
+// ═══════════════════════════════════════════════════════════════
+
+model Message {
+  id         String   @id @default(cuid())
+  
+  prospectId String
+  prospect   Prospect @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+  
+  direction  String   // "inbound" (vendedor), "outbound" (prospecto), "bot"
+  content    String   @db.Text
+  
+  // Si es vendedor
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  
+  // Si es bot
+  botNodeId  String?
+  
+  // Metadata
+  metadata   Json?
+  
+  createdAt  DateTime @default(now())
+  
+  @@index([prospectId])
+  @@index([createdAt])
+  @@index([direction])
+}
+
+// ═══════════════════════════════════════════════════════════════
+// ARCHIVOS (Imágenes, Videos, Audios, PDFs)
+// ═══════════════════════════════════════════════════════════════
+
+model ProspectFile {
+  id         String   @id @default(cuid())
+  
+  prospectId String
+  prospect   Prospect @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+  
+  filename   String
+  fileType   String   // "image", "video", "audio", "pdf"
+  fileUrl    String   // URL en Supabase Storage
+  fileSize   Int      // bytes
+  
+  uploadedBy String   // "prospect" | "vendor"
+  
+  createdAt  DateTime @default(now())
+  
+  @@index([prospectId])
+  @@index([fileType])
+}
+
+// ═══════════════════════════════════════════════════════════════
+// AUTOMATIZACIONES
+// ═══════════════════════════════════════════════════════════════
+
+model Automation {
+  id        String   @id @default(cuid())
+  name      String
+  
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  
+  isActive  Boolean  @default(true)
+  
+  // Configuración JSON
+  trigger   Json     // { type, config }
+  condition Json?    // { type, value }
+  action    Json     // { type, config }
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@index([companyId])
+  @@index([isActive])
+}
